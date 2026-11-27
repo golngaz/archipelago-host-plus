@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Build intermédiaire (l'apworld final est versionné à la racine)
+build/
+dist/
+*.tmp
+
+# Données de test / runtime d'Archipelago (ne jamais versionner)
+HostPlus/
+*.apsave
+output/
+logs/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
