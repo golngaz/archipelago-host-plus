@@ -12,10 +12,10 @@ dist/
 *.tmp
 
 # Données de test / runtime d'Archipelago (ne jamais versionner)
-HostPlus/
+/HostPlus/
 *.apsave
-output/
-logs/
+/output/
+/logs/
 
 # IDE / OS
 .idea/
