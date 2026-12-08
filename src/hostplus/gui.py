@@ -66,6 +66,9 @@ KV = r"""
 <HPButton>:
     background_normal: ""
     background_down: ""
+    background_disabled_normal: ""
+    background_disabled_down: ""
+    disabled_color: (0.4, 0.42, 0.46, 1)
     background_color: (0.20, 0.25, 0.36, 1) if self.state == "normal" else ACCENT
     color: TEXT
     font_name: app.font_name if app else "Roboto"
@@ -77,7 +80,10 @@ KV = r"""
 <HPToggle>:
     background_normal: ""
     background_down: ""
-    background_color: (0.17, 0.19, 0.23, 1) if self.state == "normal" else (0.28, 0.36, 0.55, 1)
+    background_disabled_normal: ""
+    background_disabled_down: ""
+    disabled_color: (0.32, 0.34, 0.38, 1)
+    background_color: (0.12, 0.13, 0.15, 1) if self.disabled else ((0.17, 0.19, 0.23, 1) if self.state == "normal" else (0.28, 0.36, 0.55, 1))
     color: TEXT if self.state == "down" else DIM
     font_name: app.font_name if app else "Roboto"
     font_size: "12sp"
@@ -365,7 +371,7 @@ class Table(BoxLayout):
         if self.sort_col is not None:
             def key(r):
                 v = r["sort"][self.sort_col]
-                return (0, v) if isinstance(v, (int, float)) else (1, str(v).lower())
+                return (0, v, ()) if isinstance(v, (int, float)) else (1, 0, natural_key(v))
             rows = sorted(rows, key=key, reverse=self.sort_rev)
         widths = [w for _, w in self.columns]
         self.view.data = [{"cells": r["cells"], "widths": widths, "striped": i % 2 == 1,
@@ -373,6 +379,11 @@ class Table(BoxLayout):
 
 
 # ======================================================================== helpers
+
+def natural_key(text) -> tuple:
+    """Tri « naturel » : Alpha Cache 2 avant Alpha Cache 10."""
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"(\d+)", str(text).lower()) if p)
+
 
 def fmt_ago(dt: typing.Optional[datetime.datetime]) -> str:
     if not dt:
@@ -448,6 +459,7 @@ class HostPlusApp(App):
         self._log_full_rebuild = True
         self._log_trimmed = False
         self._log_rendered_upto = 0
+        self.catalogs: dict[str, dict] = {}
 
     @staticmethod
     def _kv_colors() -> dict:
@@ -500,6 +512,8 @@ class HostPlusApp(App):
                                      ("console", "Console", self.build_console),
                                      ("hints", "Hints", self.build_hints),
                                      ("players", "Joueurs", self.build_players),
+                                     ("items", "Items", lambda: self.build_catalog("items")),
+                                     ("locations", "Locations", lambda: self.build_catalog("locations")),
                                      ("deathlink", "DeathLink", self.build_deathlink),
                                      ("sessions", "Sessions", self.build_sessions)):
             scr = Screen(name=name)
@@ -547,7 +561,19 @@ class HostPlusApp(App):
         else:
             self.switch("launch")
 
+    OFFLINE_TABS = ("launch", "sessions")
+
+    def update_tab_states(self):
+        """Seuls Lancer et Sessions sont utilisables tant qu'aucune run n'est lancée."""
+        running = bool(self.c.running and self.c.ctx)
+        for n, t in self.tab_buttons.items():
+            t.disabled = (n not in self.OFFLINE_TABS) and not running
+        if not running and self.screens.current not in self.OFFLINE_TABS:
+            self.switch("launch")
+
     def switch(self, name: str):
+        if name not in self.OFFLINE_TABS and not (self.c.running and self.c.ctx):
+            name = "launch"
         self.screens.current = name
         for n, t in self.tab_buttons.items():
             t.state = "down" if n == name else "normal"
@@ -557,8 +583,13 @@ class HostPlusApp(App):
             self.refresh_players()
         elif name == "deathlink":
             self.refresh_deathlink()
-        elif name == "sessions" and not self.session_rows_cache:
-            self.start_background_scan()
+        elif name in self.catalogs:
+            self.refresh_catalog(name, force=True)
+        elif name == "sessions":
+            if not self.session_rows_cache:
+                self.start_background_scan()
+            else:
+                self._render_sessions()
 
     def toast(self, text: str, seconds: float = 2.5):
         self.toast_label.text = esc(text)
@@ -652,14 +683,37 @@ class HostPlusApp(App):
             overrides["password"] = self.password_input.text.strip()
         if self.server_password_input.text.strip():
             overrides["server_password"] = self.server_password_input.text.strip()
+        self.reset_views()
         try:
             self.c.start(path, overrides)
         except Exception as e:
             logging.exception(e)
             self.toast(f"Impossible de lancer : {e}")
             return
-        self.switch("console")
+        self._pending_console = True
         self.cmd_input.focus = True
+
+    def reset_views(self):
+        """Vide la console et les vues avant de (re)lancer : seule la run choisie sera rechargée."""
+        self.log_entries.clear()
+        self.log_view.data = []
+        self.log_view.selected_index = -1
+        self._log_full_rebuild = True
+        self._log_rendered_upto = 0
+        self.log_dirty = True
+        self.hint_search.text = ""
+        self.hint_player_filter = ""
+        self.hint_player_btn.text = "Joueur : tous"
+        self._hints_seen_version = (-1, -1)
+        self.hints_table.set_rows([])
+        self.players_table.set_rows([])
+        self.dl_table.set_rows([])
+        for cat in self.catalogs.values():
+            cat["player"] = None
+            cat["search"].text = ""
+            cat["table"].set_rows([])
+            cat["built_for"] = None
+        self.session_rows_cache = []
 
     # ------------------------------------------------------------------ onglet Console
     def build_console(self):
@@ -870,7 +924,7 @@ class HostPlusApp(App):
         self.hint_player_btn.bind(on_release=lambda *a: self.cycle_hint_player())
         bar.add_widget(self.hint_player_btn)
         self.hint_toggles = {}
-        for key, label, default in (("notfound", "Non trouvés", False), ("current", "Seed actuelle", True),
+        for key, label, default in (("notfound", "Non trouvés", False),
                                     ("console", "console", True), ("joueur", "joueurs", True),
                                     ("sauvegarde", "sauvegarde", True), ("log", "anciens logs", True)):
             t = HPToggle(text=label, state="down" if default else "normal")
@@ -914,10 +968,11 @@ class HostPlusApp(App):
         col = self.colorizer
         q = self.hint_search.text.strip().lower()
         only_notfound = self.hint_toggles["notfound"].state == "down"
-        only_current = self.hint_toggles["current"].state == "down" and self.c.ctx is not None
+        if self.c.ctx is None:
+            self.hints_table.set_rows([])
+            self.hint_count_label.text = ""
+            return
         sources = {k for k in ("console", "joueur", "sauvegarde", "log") if self.hint_toggles[k].state == "down"}
-        current_seed = self.c.ctx.seed_name if self.c.ctx else ""
-        current_players = set(self.c.player_names())
         rows = []
         status_col = {"found": "58C473", "priority": "AF99EF", "avoid": "FA8072", "no priority": "6D8BE8"}
         src_col = {"console": "FF7700", "joueur": "FAFAD2", "sauvegarde": "6495ED", "log": "8A8F98"}
@@ -926,12 +981,8 @@ class HostPlusApp(App):
                 continue
             if only_notfound and e.get("found"):
                 continue
-            if only_current:
-                if e.get("seed"):
-                    if e["seed"] != current_seed:
-                        continue
-                elif not ({e["receiver"], e["finder"]} <= current_players):
-                    continue
+            if not self.c.hint_belongs_to_current(e):   # uniquement la run hébergée
+                continue
             if self.hint_player_filter and self.hint_player_filter not in (e["receiver"], e["finder"]):
                 continue
             if q and q not in " ".join((e["receiver"], e["item"], e["finder"], e["location"], e.get("entrance", ""),
@@ -954,7 +1005,7 @@ class HostPlusApp(App):
         if self.hints_table.sort_col is None:
             rows.sort(key=lambda r: r["sort"][7], reverse=True)
         self.hints_table.set_rows(rows)
-        self.hint_count_label.text = f"{len(rows)} / {len(self.c.archive.entries)} hints"
+        self.hint_count_label.text = f"{len(rows)} hint(s)"
 
     # ------------------------------------------------------------------ quota
     def quota_text(self, short: bool = False) -> str:
@@ -1144,6 +1195,192 @@ class HostPlusApp(App):
         total = len(ctx.locations[slot]) if slot in ctx.locations else 0
         popup(f"{name} — {game} — {len(items)} items reçus — {checked}/{total} checks", lv).open()
 
+    # ------------------------------------------------------------------ onglets Items / Locations
+    def build_catalog(self, kind: str):
+        """Liste de tous les items (ou lieux) du jeu d'un joueur, avec recherche."""
+        box = BoxLayout(orientation="vertical", spacing=dp(6), padding=dp(6))
+        players_bar = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(4))
+        players_bar.add_widget(hp_label("Joueur :", size_hint_x=None, width=dp(70)))
+        players_box = BoxLayout(spacing=dp(4))
+        players_bar.add_widget(players_box)
+        box.add_widget(players_bar)
+        bar = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(4))
+        label = "items" if kind == "items" else "lieux"
+        search = HPInput(hint_text=f"Rechercher parmi les {label}… (plusieurs mots possibles)", font_size="13sp")
+        search.bind(text=lambda *a: self.refresh_catalog(kind, force=True))
+        bar.add_widget(search)
+        toggles = {}
+        if kind == "items":
+            opts = (("received", "Reçus seulement", False), ("groups", "Groupes d'items", False))
+        else:
+            opts = (("inseed", "Dans la seed seulement", True), ("unchecked", "Non faits seulement", False))
+        for key, text, default in opts:
+            t = HPToggle(text=text, state="down" if default else "normal")
+            t.bind(state=lambda *a: self.refresh_catalog(kind, force=True))
+            bar.add_widget(t)
+            toggles[key] = t
+        count = hp_label("", font_size="12sp", size_hint_x=None, width=dp(150))
+        bar.add_widget(count)
+        box.add_widget(bar)
+        if kind == "items":
+            cols = [("Item", 0.4), ("ID", 0.12), ("Reçu", 0.1), ("Hint", 0.38)]
+        else:
+            cols = [("Lieu", 0.42), ("ID", 0.12), ("État", 0.14), ("Hint", 0.32)]
+        table = Table(cols, on_select=lambda payload, double, k=kind: self.on_catalog_selected(k, payload, double))
+        box.add_widget(table)
+        cmd = "/hint" if kind == "items" else "/hint_location"
+        box.add_widget(hp_label(f"Double-clic : prépare « {cmd} <joueur> <nom> » dans la ligne de commande.",
+                                font_size="12sp", color=(0.6, 0.65, 0.72, 1), size_hint_y=None, height=dp(18)))
+        self.catalogs[kind] = {"players_box": players_box, "player_buttons": {}, "player": None, "search": search,
+                               "toggles": toggles, "count": count, "table": table, "built_for": None,
+                               "last_refresh": 0.0}
+        return box
+
+    def _catalog_players(self, cat: dict, kind: str):
+        """(Re)crée les boutons joueurs quand la liste des joueurs change."""
+        ctx = self.c.ctx
+        names = []
+        try:
+            from NetUtils import SlotType
+        except Exception:
+            SlotType = None
+        for (team, slot), name in sorted(ctx.player_names.items()):
+            info = ctx.slot_info.get(slot)
+            if info is not None and SlotType is not None and info.type != SlotType.player:
+                continue
+            names.append(name)
+        key = (ctx.seed_name, tuple(names))
+        if cat["built_for"] == key:
+            return
+        cat["built_for"] = key
+        box = cat["players_box"]
+        box.clear_widgets()
+        cat["player_buttons"] = {}
+        for name in names:
+            team, slot = ctx.player_name_lookup[name]
+            b = HPToggle(text=f"{esc(name)} [color=8A8F98]({esc(ctx.games.get(slot, '?'))})[/color]",
+                         group=f"catalog_{kind}", allow_no_selection=False)
+            b.bind(on_release=lambda btn, n=name: self._select_catalog_player(kind, n))
+            box.add_widget(b)
+            cat["player_buttons"][name] = b
+        box.add_widget(BoxLayout())
+        if cat["player"] not in cat["player_buttons"]:
+            cat["player"] = names[0] if names else None
+        if cat["player"]:
+            cat["player_buttons"][cat["player"]].state = "down"
+
+    def _select_catalog_player(self, kind: str, name: str):
+        cat = self.catalogs[kind]
+        cat["player"] = name
+        for n, b in cat["player_buttons"].items():
+            b.state = "down" if n == name else "normal"
+        self.refresh_catalog(kind, force=True)
+
+    def refresh_catalog(self, kind: str, force: bool = False):
+        cat = self.catalogs.get(kind)
+        ctx = self.c.ctx
+        if not cat or not ctx or not ctx.player_names:
+            return
+        now = time.monotonic()
+        if not force and now - cat["last_refresh"] < 2.0:
+            return
+        cat["last_refresh"] = now
+        self._catalog_players(cat, kind)
+        name = cat["player"]
+        if not name or name not in ctx.player_name_lookup:
+            cat["table"].set_rows([])
+            return
+        team, slot = ctx.player_name_lookup[name]
+        game = ctx.games.get(slot, "")
+        words = [w for w in cat["search"].text.lower().split() if w]
+        col = self.colorizer
+        rows = []
+        status_col = {"found": "58C473", "priority": "AF99EF", "avoid": "FA8072", "no priority": "6D8BE8"}
+        if kind == "items":
+            names = dict(ctx.item_names_for_game(game) or {})
+            if cat["toggles"]["groups"].state == "down":
+                for g in (ctx.item_name_groups.get(game) or {}):
+                    names.setdefault(g, None)
+            received: dict[int, int] = {}
+            for it in ctx.received_items.get((team, slot, True), []):
+                received[it.item] = received.get(it.item, 0) + 1
+            hinted: dict[int, list] = {}
+            for t, h in self.c.iter_hints():
+                if t == team and h.receiving_player == slot:
+                    hinted.setdefault(h.item, []).append(h)
+            only_received = cat["toggles"]["received"].state == "down"
+            for item_name, item_id in names.items():
+                low = item_name.lower()
+                if words and not all(w in low for w in words):
+                    continue
+                n = received.get(item_id, 0) if item_id is not None else 0
+                if only_received and not n:
+                    continue
+                hints_txt = ""
+                for h in hinted.get(item_id, [])[:2]:
+                    finder = ctx.player_names.get((team, h.finding_player), "?")
+                    loc = ctx.location_names[ctx.games.get(h.finding_player, "")][h.location]
+                    st = self.c.status_name(h)
+                    hints_txt += (f"[color={status_col.get(st, '8A8F98')}]●[/color] {col.loc(loc)} "
+                                  f"[color=8A8F98]chez[/color] {col.player(finder)}  ")
+                if item_id is None:
+                    label = f"[color=AF99EF]{esc(item_name)}[/color] [color=8A8F98](groupe)[/color]"
+                else:
+                    label = col.item(item_name)
+                rows.append({"cells": [label, f"[color=8A8F98]{item_id if item_id is not None else ''}[/color]",
+                                       f"[color=58C473]×{n}[/color]" if n else "[color=3A3F48]—[/color]",
+                                       hints_txt],
+                             "sort": [low, item_id or 0, n, hints_txt], "payload": (name, item_name)})
+        else:
+            names = ctx.location_names_for_game(game) or {}
+            in_seed = set(iter(ctx.locations[slot])) if slot in ctx.locations else set()
+            checked = ctx.location_checks.get((team, slot), set())
+            hinted: dict[int, list] = {}
+            for t, h in self.c.iter_hints():
+                if t == team and h.finding_player == slot:
+                    hinted.setdefault(h.location, []).append(h)
+            only_seed = cat["toggles"]["inseed"].state == "down"
+            only_unchecked = cat["toggles"]["unchecked"].state == "down"
+            for loc_name, loc_id in names.items():
+                low = loc_name.lower()
+                if words and not all(w in low for w in words):
+                    continue
+                present = loc_id in in_seed
+                done = loc_id in checked
+                if only_seed and not present:
+                    continue
+                if only_unchecked and (done or not present):
+                    continue
+                if not present:
+                    state = "[color=3A3F48]hors seed[/color]"
+                elif done:
+                    state = "[color=58C473]✔ fait[/color]"
+                else:
+                    state = "[color=E6C35C]à faire[/color]"
+                hints_txt = ""
+                for h in hinted.get(loc_id, [])[:1]:
+                    recv = ctx.player_names.get((team, h.receiving_player), "?")
+                    item = ctx.item_names[ctx.games.get(h.receiving_player, "")][h.item]
+                    hints_txt = f"{col.item(item, h.item_flags)} [color=8A8F98]pour[/color] {col.player(recv)}"
+                rows.append({"cells": [col.loc(loc_name) if present else f"[color=8A8F98]{esc(loc_name)}[/color]",
+                                       f"[color=8A8F98]{loc_id}[/color]", state, hints_txt],
+                             "sort": [low, loc_id, (0 if not present else 2 if done else 1), hints_txt],
+                             "payload": (name, loc_name)})
+        if cat["table"].sort_col is None:
+            rows.sort(key=lambda r: natural_key(r["sort"][0]))
+        cat["table"].set_rows(rows)
+        cat["count"].text = f"{len(rows)} / {len(names)}"
+
+    def on_catalog_selected(self, kind: str, payload, double):
+        if not payload or not double:
+            return
+        player, name = payload
+        cmd = "/hint" if kind == "items" else "/hint_location"
+        q = f'"{player}"' if " " in player else player
+        self._set_input(f"{cmd} {q} {name}", suggest=False)
+        Clock.schedule_once(lambda dt: setattr(self.cmd_input, "focus", True), 0)
+        self.toast("Commande préparée : vérifie puis Entrée (le quota s'applique à /hint)")
+
     # ------------------------------------------------------------------ onglet DeathLink
     def build_deathlink(self):
         box = BoxLayout(orientation="vertical", spacing=dp(6), padding=dp(6))
@@ -1278,6 +1515,9 @@ class HostPlusApp(App):
         self.sessions_summary = hp_label("", halign="left", valign="middle")
         self.sessions_summary.bind(size=lambda l, s: setattr(l, "text_size", s))
         bar.add_widget(self.sessions_summary)
+        self.sessions_current_toggle = HPToggle(text="Cette run seulement", state="down")
+        self.sessions_current_toggle.bind(state=lambda *a: self._render_sessions())
+        bar.add_widget(self.sessions_current_toggle)
         b = HPButton(text="Rescanner les logs")
         b.bind(on_release=lambda *a: self.start_background_scan())
         bar.add_widget(b)
@@ -1329,6 +1569,15 @@ class HostPlusApp(App):
     def _scan_done(self, rows):
         self._scanning = False
         self.session_rows_cache = rows
+        self._render_sessions()
+        self.refresh_hints(force=True)
+
+    def _render_sessions(self):
+        rows = self.session_rows_cache
+        only_current = self.sessions_current_toggle.state == "down" and self.c.ctx is not None
+        current_seed = self.c.ctx.seed_name if self.c.ctx else ""
+        if only_current:
+            rows = [r for r in rows if r[3].get("seed") == current_seed]
         table_rows = []
         for name, path, s, info in rows:
             players = ", ".join(f"{p}" for p in s["players"]) or "—"
@@ -1344,10 +1593,8 @@ class HostPlusApp(App):
                 "payload": (name, path),
             })
         self.sessions_table.set_rows(table_rows)
-        self.sessions_summary.text = (f"[b]{len(rows)}[/b] sessions · [b]{len(self.c.archive.entries)}[/b] hints "
-                                      f"archivés (toutes sessions) · données : [color=8A8F98]"
-                                      f"{esc(storage.base_dir())}[/color]")
-        self.refresh_hints(force=True)
+        self.sessions_summary.text = (f"[b]{len(rows)}[/b] session(s)"
+                                      + (" de cette run" if only_current else " (toutes les runs)"))
 
     def on_session_selected(self, payload, double):
         if not payload or not double:
@@ -1449,6 +1696,11 @@ class HostPlusApp(App):
         else:
             self.status_label.text = "[color=8A8F98]○ Serveur non lancé[/color]"
             self.stop_button.disabled = True
+        self.update_tab_states()
+        if getattr(self, "_pending_console", False) and c.running and ctx:
+            self._pending_console = False
+            self.switch("console")
+            self.start_background_scan()
         self.quota_label.text = self.quota_text(short=True)
         if hasattr(self, "quota_card"):
             self.quota_card.text = self.quota_text(short=False)
@@ -1456,6 +1708,8 @@ class HostPlusApp(App):
             self.refresh_players()
         elif self.screens.current == "deathlink":
             self.refresh_deathlink()
+        elif self.screens.current in self.catalogs:
+            self.refresh_catalog(self.screens.current)
 
     def confirm_stop(self):
         box = BoxLayout(orientation="vertical", spacing=dp(10))

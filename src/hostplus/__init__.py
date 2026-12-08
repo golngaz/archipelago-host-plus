@@ -13,7 +13,7 @@ d'exception : ce fichier est importé par le Launcher, Generate, etc.
 """
 import logging
 
-HOSTPLUS_VERSION = "0.2.0"
+HOSTPLUS_VERSION = "0.3.0"
 
 try:
     from worlds.LauncherComponents import Component, Type, components, icon_paths, launch

@@ -31,8 +31,8 @@ Type `/` and get suggestions: commands, then player names, then items or locatio
 `Tab` to accept, `↑`/`↓` to pick.
 
 ### Hints
-A sortable table of every hint from every session, including old logs from the regular Host. Filter by player,
-text, found/not found, current game.
+A sortable table of every hint of the hosted game, kept across restarts (also recovered from old Host logs).
+Filter by player, text, found/not found.
 
 ### Hint quota
 Console `/hint` is limited: by default **1 hint per hour of play**, and time only counts while at least 2 players
@@ -43,15 +43,22 @@ button changes the settings.
 ### Players
 Who is online, goal status, check progress, items received. Click a player to see their items.
 
+### Items / Locations
+Pick a player and browse every item or location of their game, with a search box. Shows what was received,
+what is checked and what is hinted. Double-click prepares the matching `/hint` command.
+
 ### DeathLink
 Per-player DeathLink: a player's deaths can trigger the DeathLink only **once every N deaths**, or not at all.
 Change it any time during a session, from the **DeathLink** tab or with `/deathlink <player> <N|on|off|reset>`
 (`/deathlink global on|off` for everyone). Shows who has DeathLink enabled.
 
 ### Sessions
-Every past session (date, players, items, hints). Double-click to reopen its log with colors and search.
+Past sessions of the hosted game (or all of them): date, players, items, hints. Double-click to reopen a log
+with colors and search.
 
 ## Good to know
+
+- Tabs only show the game currently hosted, and are disabled until a game is hosted (except Launch and Sessions).
 
 - Sessions hosted with the regular Host don't record which game was hosted, so they show `?` as seed.
 - Don't run Host and Host+ at the same time: they use the same port.

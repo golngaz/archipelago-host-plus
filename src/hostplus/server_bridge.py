@@ -131,6 +131,17 @@ class HostController:
             return
         self.multidata = multidata
         args = self.build_args(multidata, overrides)
+        # nouvelle run (ou relance) : on repart d'un état vide, rien ne doit déborder de la run précédente
+        self.ctx = None
+        self.seed = None
+        self.log_file = ""
+        self.stopped_reason = ""
+        self.console_keys = set()
+        self.loaded_keys = set()
+        self._recent_deaths = {}
+        self.connected_players = 0
+        self.records.clear()
+        self.hints_version += 1
         self.input_queue = asyncio.Queue()
         _install_context_factory()                     # main() instanciera HostPlusContext
         if not hasattr(MultiServer, "console"):
@@ -319,8 +330,40 @@ class HostController:
             if self.archive.upsert(receiver=recv, item=item, finder=find, location=loc, entrance=h.entrance or "",
                                    status=self.status_name(h), found=bool(h.found), source=source, seed=seed_name,
                                    session=session, when=storage.now_str() if not initial else "",
-                                   item_flags=int(h.item_flags)):
+                                   item_flags=int(h.item_flags),
+                                   receiver_game=self.ctx.games.get(h.receiving_player, ""),
+                                   finder_game=self.ctx.games.get(h.finding_player, "")):
                 self.hints_version += 1
+
+    def hint_belongs_to_current(self, e: dict) -> bool:
+        """Le hint de l'archive appartient-il à la partie hébergée ?
+
+        - hint avec seed connue : la seed doit être celle du serveur (strict) ;
+        - hint sans seed (anciens logs du Host classique) : les noms des joueurs ne suffisent pas (on rejoue souvent
+          avec les mêmes pseudos), donc on exige que les deux joueurs existent ET que l'item existe dans le jeu
+          actuel du receveur et le lieu dans le jeu actuel du trouveur ; si le jeu est connu, il doit aussi correspondre.
+        """
+        ctx = self.ctx
+        if not ctx:
+            return True
+        seed = e.get("seed") or ""
+        if seed:
+            return seed == ctx.seed_name
+        try:
+            recv = ctx.player_name_lookup.get(e["receiver"])
+            find = ctx.player_name_lookup.get(e["finder"])
+            if not recv or not find:
+                return False
+            recv_game, find_game = ctx.games[recv[1]], ctx.games[find[1]]
+            if e.get("receiver_game") and e["receiver_game"] != recv_game:
+                return False
+            if e.get("finder_game") and e["finder_game"] != find_game:
+                return False
+            items = ctx.item_names_for_game(recv_game) or {}
+            locs = ctx.location_names_for_game(find_game) or {}
+            return e["item"] in items and e["location"] in locs
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------ hint capture
     def snapshot_keys(self) -> set:

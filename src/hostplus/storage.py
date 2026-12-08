@@ -181,7 +181,7 @@ class HintArchive:
 
     def upsert(self, *, receiver: str, item: str, finder: str, location: str, entrance: str = "",
                status: str = "", found: bool = False, source: str = "", seed: str = "", session: str = "",
-               when: str = "", item_flags: int = -1) -> bool:
+               when: str = "", item_flags: int = -1, receiver_game: str = "", finder_game: str = "") -> bool:
         key = hint_key(receiver, item, finder, location)
         if key in self.excluded:
             return False
@@ -194,6 +194,7 @@ class HintArchive:
                     "entrance": entrance, "status": status, "found": bool(found), "source": source or "log",
                     "seed": seed, "first_seen": when or now_str(), "last_seen": when or now_str(),
                     "sessions": [session] if session else [], "item_flags": item_flags,
+                    "receiver_game": receiver_game, "finder_game": finder_game,
                 }
                 changed = True
             else:
@@ -215,6 +216,12 @@ class HintArchive:
                     changed = True
                 if seed and not e.get("seed"):
                     e["seed"] = seed
+                    changed = True
+                if receiver_game and not e.get("receiver_game"):
+                    e["receiver_game"] = receiver_game
+                    changed = True
+                if finder_game and not e.get("finder_game"):
+                    e["finder_game"] = finder_game
                     changed = True
                 if item_flags >= 0 and e.get("item_flags", -1) < 0:
                     e["item_flags"] = item_flags
